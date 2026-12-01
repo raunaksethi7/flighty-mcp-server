@@ -314,15 +314,26 @@ describe("local sync after a write", () => {
     assert.match(body.message, /Flighty on this Mac/);
   });
 
-  it("reports a removed flight as synced once this Mac's Flighty data no longer lists it", async () => {
+  it("returns a removal straight away, without bringing Flighty forward", async () => {
+    // Live test 2026-12-01: Flighty's servers take a minute or two before a removal reaches what the
+    // Mac app pulls, so no wait helps. The removal reports whether the local data still lists it.
     const sync = checkOnce();
     const gone = captureTools({ isTrackedLocally: () => false }, { deleteFlight: async () => {} }, sync);
-    const still = captureTools({ isTrackedLocally: () => true }, { deleteFlight: async () => {} }, checkOnce());
+    const still = captureTools({ isTrackedLocally: () => true }, { deleteFlight: async () => {} }, sync);
+    const unreadable = captureTools(
+      { isTrackedLocally: () => { throw new Error("unable to open database file"); } },
+      { deleteFlight: async () => {} },
+      sync
+    );
     const removed = JSON.parse((await gone.get("flighty_remove_flight")!({ flight_id: "f" })).content[0].text);
     const lingering = JSON.parse((await still.get("flighty_remove_flight")!({ flight_id: "f" })).content[0].text);
-    assert.equal(sync.calls, 1);
+    const unknown = await unreadable.get("flighty_remove_flight")!({ flight_id: "f" });
+    assert.equal(sync.calls, 0);
     assert.equal(removed.local_sync, "synced");
     assert.equal(lingering.local_sync, "pending");
+    assert.match(lingering.message, /minute or two/);
+    assert.equal(unknown.isError, undefined);
+    assert.equal(JSON.parse(unknown.content[0].text).local_sync, "pending");
   });
 
   it("doesn't wait on the local data when the server refused the write", async () => {

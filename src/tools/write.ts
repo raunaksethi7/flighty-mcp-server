@@ -49,6 +49,28 @@ async function reportLocalSync(
       };
 }
 
+/**
+ * A removal doesn't wait for the local data: in a live test on 2026-12-01 Flighty's servers took a
+ * minute or two before a removal reached what the Mac app pulls, and bringing Flighty forward in the
+ * meantime didn't help. So report only whether this Mac's data still lists the flight. An
+ * unreadable database counts as still listing it.
+ */
+function reportRemoval(db: FlightyDatabase, flightId: string): LocalSyncReport {
+  let listed = true;
+  try {
+    listed = db.isTrackedLocally(flightId);
+  } catch {
+    listed = true;
+  }
+  return listed
+    ? {
+        local_sync: "pending",
+        note:
+          " This Mac's Flighty data, which the read tools read, still lists it: Flighty's servers take a minute or two to pass a removal on, and the Flighty app picks it up the next time it syncs, so the read tools may list it until then.",
+      }
+    : { local_sync: "synced", note: " This Mac's Flighty data no longer lists it either." };
+}
+
 function notFoundMessage(
   flightCode: string,
   date: string,
@@ -280,7 +302,7 @@ Provide the flight UUID (from flighty_list_flights or flighty_add_flight results
 
 WARNING: This permanently removes the flight from your Flighty account across all devices. This cannot be undone — you would need to re-add the flight.
 
-Afterwards it brings the Flighty app on this Mac to the front until the change shows in Flighty's local data, which the read tools read, then puts back the app that was in front. local_sync says whether it did: \"synced\" means the read tools show the change now, \"pending\" means they won't until the Flighty app has been open in front for a few seconds.`,
+It returns straight away. Flighty's servers take a minute or two before a removal reaches the Flighty app on this Mac, whose local data the read tools read, and the app picks it up the next time it syncs. local_sync says where that stands: \"synced\" means the read tools no longer list the flight, \"pending\" means they may list it until then.`,
       inputSchema: {
         flight_id: z
           .string()
@@ -296,10 +318,7 @@ Afterwards it brings the Flighty app on this Mac to the front until the change s
     async (params) => {
       try {
         await api.deleteFlight(params.flight_id);
-        const { note, ...local } = await reportLocalSync(
-          sync,
-          () => !db.isTrackedLocally(params.flight_id)
-        );
+        const { note, ...local } = reportRemoval(db, params.flight_id);
 
         return {
           content: [
@@ -311,7 +330,7 @@ Afterwards it brings the Flighty app on this Mac to the front until the change s
                   flight_id: params.flight_id,
                   ...local,
                   message:
-                    "Flight removed from your Flighty account. Deletion will sync to all devices." +
+                    "Flight removed from your Flighty account and your other devices." +
                     note,
                 },
                 null,

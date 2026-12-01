@@ -13,7 +13,7 @@ import { registerConnectionTools } from "./tools/connections.js";
 import { registerWriteTools } from "./tools/write.js";
 import { FlightyAppSync } from "./services/app-sync.js";
 
-const VERSION = "1.11.0";
+const VERSION = "1.13.0";
 
 // Accept any truthy string ("1", "true", "yes") case-insensitively.
 // Empty string / unset / "0" / "false" / "no" all mean write tools stay enabled.
@@ -26,7 +26,7 @@ const server = new McpServer(
   },
   {
     instructions:
-      "The read tools read the Flighty Mac app's local data, which Flighty updates from its servers only while the app is open in front. A change made on another device can take until then to show. The write tools handle this themselves: after a change they bring Flighty forward until its local data shows it, and report local_sync.",
+      "The read tools read the Flighty Mac app's local data, which Flighty updates from its servers only while the app is open in front. A change made on another device can take until then to show. After adding or following a flight, the tool brings Flighty forward until its local data shows it. A removal returns straight away: Flighty's servers take a minute or two to pass it on, so the read tools may still list a removed flight until Flighty next syncs. Each write reports local_sync.",
   }
 );
 
