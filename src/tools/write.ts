@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { FlightyDatabase } from "../services/database.js";
 import { FlightyApi, parseFlightCode } from "../services/flighty-api.js";
+import type { LocalSync } from "../services/app-sync.js";
 
 type Airline = { id: string; name: string; iata: string };
 
@@ -27,6 +28,27 @@ async function findFlight(
   return { candidates, match: null };
 }
 
+type LocalSyncReport = { local_sync?: "synced" | "pending"; note: string };
+
+/**
+ * After a write the server has accepted: wait until this Mac's Flighty data, which every read tool
+ * reads, shows the change. Flighty only syncs while it's in front, so `sync` brings it forward.
+ * Without a sync (tests that don't pass one) there's nothing to report.
+ */
+async function reportLocalSync(
+  sync: LocalSync | undefined,
+  isDone: () => boolean
+): Promise<LocalSyncReport> {
+  if (!sync) return { note: "" };
+  return (await sync.awaitChange(isDone))
+    ? { local_sync: "synced", note: " Flighty on this Mac has synced it, so the read tools show it now." }
+    : {
+        local_sync: "pending",
+        note:
+          " Flighty on this Mac hasn't synced it yet, so the read tools won't show it until the Flighty app has been open in front for a few seconds.",
+      };
+}
+
 function notFoundMessage(
   flightCode: string,
   date: string,
@@ -39,7 +61,8 @@ function notFoundMessage(
 export function registerWriteTools(
   server: McpServer,
   db: FlightyDatabase,
-  api: FlightyApi
+  api: FlightyApi,
+  sync?: LocalSync
 ): void {
   server.registerTool(
     "flighty_add_flight",
@@ -51,7 +74,9 @@ The airline is detected from the flight code prefix (e.g. "DL" from "DL10"). The
 
 This tool calls the Flighty API — it requires the Flighty app to be installed and signed in.
 
-Returns the server-side flight UUID on success.`,
+Returns the server-side flight UUID on success.
+
+Afterwards it brings the Flighty app on this Mac to the front until the change shows in Flighty's local data, which the read tools read, then puts back the app that was in front. local_sync says whether it did: \"synced\" means the read tools show the change now, \"pending\" means they won't until the Flighty app has been open in front for a few seconds.`,
       inputSchema: {
         flight_code: z
           .string()
@@ -102,6 +127,9 @@ Returns the server-side flight UUID on success.`,
         }
 
         await api.subscribeFlight(match.serverUuid);
+        const { note, ...local } = await reportLocalSync(sync, () =>
+          db.isTrackedLocally(match.serverUuid)
+        );
 
         return {
           content: [
@@ -114,8 +142,10 @@ Returns the server-side flight UUID on success.`,
                   date: params.date,
                   airline: match.airline.name,
                   server_flight_uuid: match.serverUuid,
+                  ...local,
                   message:
-                    "Flight added to your Flighty account. It will appear on all your devices within seconds.",
+                    "Flight added to your Flighty account. It will appear on all your devices within seconds." +
+                    note,
                 },
                 null,
                 2
@@ -147,7 +177,9 @@ The airline is detected from the flight code prefix (e.g. "DL" from "DL10"). The
 
 This tool calls the Flighty API — it requires the Flighty app to be installed and signed in.
 
-Returns the server-side flight UUID on success.`,
+Returns the server-side flight UUID on success.
+
+Afterwards it brings the Flighty app on this Mac to the front until the change shows in Flighty's local data, which the read tools read, then puts back the app that was in front. local_sync says whether it did: \"synced\" means the read tools show the change now, \"pending\" means they won't until the Flighty app has been open in front for a few seconds.`,
       inputSchema: {
         flight_code: z
           .string()
@@ -198,6 +230,9 @@ Returns the server-side flight UUID on success.`,
         }
 
         await api.followFlight(match.serverUuid);
+        const { note, ...local } = await reportLocalSync(sync, () =>
+          db.isTrackedLocally(match.serverUuid)
+        );
 
         return {
           content: [
@@ -210,8 +245,10 @@ Returns the server-side flight UUID on success.`,
                   date: params.date,
                   airline: match.airline.name,
                   server_flight_uuid: match.serverUuid,
+                  ...local,
                   message:
-                    "Flight added to your Flighty tracking list. It will appear on all your devices within seconds.",
+                    "Flight added to your Flighty tracking list. It will appear on all your devices within seconds." +
+                    note,
                 },
                 null,
                 2
@@ -241,7 +278,9 @@ Returns the server-side flight UUID on success.`,
 
 Provide the flight UUID (from flighty_list_flights or flighty_add_flight results). This is the server-side UUID, not the flight number.
 
-WARNING: This permanently removes the flight from your Flighty account across all devices. This cannot be undone — you would need to re-add the flight.`,
+WARNING: This permanently removes the flight from your Flighty account across all devices. This cannot be undone — you would need to re-add the flight.
+
+Afterwards it brings the Flighty app on this Mac to the front until the change shows in Flighty's local data, which the read tools read, then puts back the app that was in front. local_sync says whether it did: \"synced\" means the read tools show the change now, \"pending\" means they won't until the Flighty app has been open in front for a few seconds.`,
       inputSchema: {
         flight_id: z
           .string()
@@ -257,6 +296,10 @@ WARNING: This permanently removes the flight from your Flighty account across al
     async (params) => {
       try {
         await api.deleteFlight(params.flight_id);
+        const { note, ...local } = await reportLocalSync(
+          sync,
+          () => !db.isTrackedLocally(params.flight_id)
+        );
 
         return {
           content: [
@@ -266,8 +309,10 @@ WARNING: This permanently removes the flight from your Flighty account across al
                 {
                   status: "removed",
                   flight_id: params.flight_id,
+                  ...local,
                   message:
-                    "Flight removed from your Flighty account. Deletion will sync to all devices.",
+                    "Flight removed from your Flighty account. Deletion will sync to all devices." +
+                    note,
                 },
                 null,
                 2

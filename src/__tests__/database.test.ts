@@ -22,7 +22,7 @@ function withDatabases(
   const db = new Database(mainPath);
   db.exec(`
     CREATE TABLE Account (authToken TEXT);
-    CREATE TABLE UserFlight (userId TEXT, deleted INTEGER);
+    CREATE TABLE UserFlight (userId TEXT, flightId TEXT, isMyFlight INTEGER, deleted INTEGER);
     CREATE TABLE UserManualFlight (userId TEXT, deleted INTEGER);
     CREATE TABLE Airline (id TEXT, name TEXT, iata TEXT, deleted INTEGER);
     CREATE TABLE Flight (id TEXT, airlineId TEXT, deleted INTEGER);
@@ -118,6 +118,28 @@ describe("FlightyDatabase.lookupAirlines", () => {
           { id: "first", name: "First Airline", iata: "ZZ" },
         ]
       );
+    });
+  });
+});
+
+describe("FlightyDatabase.isTrackedLocally", () => {
+  it("is true only for the owner's live row for that flight, added or followed", () => {
+    withDatabases((mainPath, legacyPath, db) => {
+      db.prepare("INSERT INTO Account (authToken) VALUES (?)").run(createJwt("owner"));
+      const insert = db.prepare(
+        "INSERT INTO UserFlight (userId, flightId, isMyFlight, deleted) VALUES (?, ?, ?, ?)"
+      );
+      insert.run("owner", "added", 1, null);
+      insert.run("owner", "followed", 0, null);
+      insert.run("owner", "removed", 0, 1);
+      insert.run("friend", "friends-own", 1, null);
+
+      const database = new FlightyDatabase(mainPath, legacyPath);
+      assert.equal(database.isTrackedLocally("added"), true);
+      assert.equal(database.isTrackedLocally("followed"), true);
+      assert.equal(database.isTrackedLocally("removed"), false);
+      assert.equal(database.isTrackedLocally("friends-own"), false);
+      assert.equal(database.isTrackedLocally("unknown"), false);
     });
   });
 });

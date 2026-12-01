@@ -11,17 +11,24 @@ import { registerReferenceTools } from "./tools/reference.js";
 import { registerStatsTools } from "./tools/stats.js";
 import { registerConnectionTools } from "./tools/connections.js";
 import { registerWriteTools } from "./tools/write.js";
+import { FlightyAppSync } from "./services/app-sync.js";
 
-const VERSION = "1.10.1";
+const VERSION = "1.11.0";
 
 // Accept any truthy string ("1", "true", "yes") case-insensitively.
 // Empty string / unset / "0" / "false" / "no" all mean write tools stay enabled.
 const READ_ONLY = /^(1|true|yes)$/i.test(process.env.FLIGHTY_READ_ONLY ?? "");
 
-const server = new McpServer({
-  name: "flighty-mcp-server",
-  version: VERSION,
-});
+const server = new McpServer(
+  {
+    name: "flighty-mcp-server",
+    version: VERSION,
+  },
+  {
+    instructions:
+      "The read tools read the Flighty Mac app's local data, which Flighty updates from its servers only while the app is open in front. A change made on another device can take until then to show. The write tools handle this themselves: after a change they bring Flighty forward until its local data shows it, and report local_sync.",
+  }
+);
 
 const db = new FlightyDatabase();
 const api = new FlightyApi();
@@ -33,7 +40,7 @@ registerReferenceTools(server, db);
 registerStatsTools(server, db);
 registerConnectionTools(server, db);
 if (!READ_ONLY) {
-  registerWriteTools(server, db, api);
+  registerWriteTools(server, db, api, new FlightyAppSync());
 }
 
 server.registerTool(

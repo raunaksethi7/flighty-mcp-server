@@ -245,6 +245,22 @@ export class FlightyDatabase {
     return row !== undefined;
   }
 
+  /** True if this Mac's Flighty data has the owner's live row for the flight, added or followed. */
+  isTrackedLocally(flightId: string): boolean {
+    const db = this.getDb();
+    try {
+      const ownerId = this.getOwnerUserId(db);
+      const row = db
+        .prepare(
+          "SELECT 1 AS found FROM UserFlight WHERE flightId = ? AND userId = ? AND deleted IS NULL LIMIT 1"
+        )
+        .get(flightId, ownerId) as { found: number } | undefined;
+      return row !== undefined;
+    } finally {
+      db.close();
+    }
+  }
+
   listFlights(params: ListFlightsParams = {}): FlightRecord[] {
     const db = this.getDb();
     try {

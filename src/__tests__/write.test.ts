@@ -5,6 +5,7 @@ import { registerWriteTools } from "../tools/write.js";
 import { parseFlightCode } from "../services/flighty-api.js";
 import type { FlightyDatabase } from "../services/database.js";
 import type { FlightyApi } from "../services/flighty-api.js";
+import type { LocalSync } from "../services/app-sync.js";
 
 type ToolResult = {
   content: Array<{ type: string; text: string }>;
@@ -14,7 +15,8 @@ type ToolHandler = (params: Record<string, string>) => Promise<ToolResult>;
 
 function captureTools(
   db: Partial<FlightyDatabase>,
-  api: Partial<FlightyApi>
+  api: Partial<FlightyApi>,
+  sync?: LocalSync
 ): Map<string, ToolHandler> {
   const tools = new Map<string, ToolHandler>();
   const mockServer = {
@@ -22,9 +24,23 @@ function captureTools(
       tools.set(_name, handler);
     },
   } as unknown as McpServer;
-  registerWriteTools(mockServer, db as FlightyDatabase, api as FlightyApi);
+  registerWriteTools(mockServer, db as FlightyDatabase, api as FlightyApi, sync);
   return tools;
 }
+
+/** A LocalSync that checks the change once, as if Flighty had already synced (or never would). */
+function checkOnce(): LocalSync & { calls: number } {
+  const sync = {
+    calls: 0,
+    async awaitChange(isDone: () => boolean) {
+      sync.calls += 1;
+      return isDone();
+    },
+  };
+  return sync;
+}
+
+const UNITED = { id: "airline-uuid", name: "United Airlines", iata: "UA" };
 
 describe("parseFlightCode", () => {
   it("parses standard two-letter IATA prefix", () => {
@@ -262,5 +278,62 @@ describe("flighty_add_flight", () => {
     assert.equal(searchFlight.mock.calls[1].arguments[0], "second-airline");
     assert.equal(subscribeFlight.mock.calls.length, 1);
     assert.equal(JSON.parse(result.content[0].text).airline, "Second Airline");
+  });
+});
+
+describe("local sync after a write", () => {
+  // Flighty's Mac app only pulls server changes while it's in front, and every read tool reads its
+  // local data. So each write waits until that data shows the change, and says whether it does.
+  it("reports a followed flight as synced once this Mac's Flighty data lists it", async () => {
+    const isTrackedLocally = mock.fn((id: string) => id === "flight-server-uuid");
+    const sync = checkOnce();
+    const tools = captureTools(
+      { lookupAirlines: () => [UNITED], isTrackedLocally },
+      { searchFlight: async () => "flight-server-uuid", followFlight: async () => {} },
+      sync
+    );
+    const body = JSON.parse(
+      (await tools.get("flighty_follow_flight")!({ flight_code: "UA194", date: "2026-06-15" })).content[0].text
+    );
+    assert.equal(sync.calls, 1);
+    assert.equal(isTrackedLocally.mock.calls[0].arguments[0], "flight-server-uuid");
+    assert.equal(body.local_sync, "synced");
+  });
+
+  it("reports an added flight as pending when Flighty hasn't synced it, without failing", async () => {
+    const tools = captureTools(
+      { lookupAirlines: () => [UNITED], isTrackedLocally: () => false },
+      { searchFlight: async () => "flight-server-uuid", subscribeFlight: async () => {} },
+      checkOnce()
+    );
+    const result = await tools.get("flighty_add_flight")!({ flight_code: "UA194", date: "2026-06-15" });
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(result.isError, undefined);
+    assert.equal(body.status, "added");
+    assert.equal(body.local_sync, "pending");
+    assert.match(body.message, /Flighty on this Mac/);
+  });
+
+  it("reports a removed flight as synced once this Mac's Flighty data no longer lists it", async () => {
+    const sync = checkOnce();
+    const gone = captureTools({ isTrackedLocally: () => false }, { deleteFlight: async () => {} }, sync);
+    const still = captureTools({ isTrackedLocally: () => true }, { deleteFlight: async () => {} }, checkOnce());
+    const removed = JSON.parse((await gone.get("flighty_remove_flight")!({ flight_id: "f" })).content[0].text);
+    const lingering = JSON.parse((await still.get("flighty_remove_flight")!({ flight_id: "f" })).content[0].text);
+    assert.equal(sync.calls, 1);
+    assert.equal(removed.local_sync, "synced");
+    assert.equal(lingering.local_sync, "pending");
+  });
+
+  it("doesn't wait on the local data when the server refused the write", async () => {
+    const sync = checkOnce();
+    const tools = captureTools(
+      { isTrackedLocally: () => true },
+      { deleteFlight: async () => { throw new Error("401"); } },
+      sync
+    );
+    const result = await tools.get("flighty_remove_flight")!({ flight_id: "f" });
+    assert.equal(result.isError, true);
+    assert.equal(sync.calls, 0);
   });
 });
